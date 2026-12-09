@@ -1,4 +1,4 @@
-"""Typed decision transports for the Hermes smart-approval guardian."""
+"""Decise decision backends for the Hermes smart-approval guardian."""
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +23,7 @@ PROVIDER_NAME = "typesafe-jev"
 REFLEX_PROVIDER = "morph-reflex"
 _REFLEX_MODEL = "reflex"
 _REFLEX_URL = "https://api.morphllm.com/v1/systemone"
-PLUGIN_ID = "jev-approvals"
+PLUGIN_ID = "decise"
 DEFAULT_BASE_URL = "https://api.typesafe.ai/v1"
 _DISPATCH_URL = "https://jev-approval.invalid"
 _DISPATCH_KEY = "jev-approval-dispatch"
@@ -130,7 +130,8 @@ def _config() -> tuple[dict, dict]:
     config = load_config_readonly()
     approval = (config.get("auxiliary") or {}).get("approval") or {}
     entries = (config.get("plugins") or {}).get("entries") or {}
-    settings = (entries.get(PLUGIN_ID) or {}).get("settings") or {}
+    entry = entries.get(PLUGIN_ID, entries.get("jev-approvals")) or {}
+    settings = entry.get("settings") or {}
     return approval, settings
 
 

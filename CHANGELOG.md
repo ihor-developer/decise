@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rebrand the plugin as Decise and keep compatibility with existing plugin settings.
 - Add Morph Reflex as a separate smart-approval provider with its native typed decision API.
 
 ## 0.7.0

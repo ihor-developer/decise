@@ -28,6 +28,19 @@ def guardian(command="echo fixture", system="guardian system prompt"):
     ]
 
 
+@pytest.mark.parametrize(("entries", "expected"), [
+    ({"jev-approvals": {"settings": {"max_command_chars": 100}}}, {"max_command_chars": 100}),
+    ({"jev-approvals": {"settings": {"max_command_chars": 100}},
+      "decise": {"settings": {"max_command_chars": 200}}}, {"max_command_chars": 200}),
+    ({"jev-approvals": {"settings": {"max_command_chars": 100}}, "decise": {}}, {}),
+])
+def test_decise_settings_take_precedence(monkeypatch, entries, expected):
+    config = types.ModuleType("hermes_cli.config")
+    config.load_config_readonly = lambda: {"plugins": {"entries": entries}}
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    assert jev._config() == ({}, expected)
+
+
 @pytest.fixture
 def review(monkeypatch, tmp_path):
     core = types.ModuleType("tools.approval_smart")

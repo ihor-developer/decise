@@ -151,7 +151,7 @@ def test_installed_hermes_gate(provider, model, key_name, endpoint):
     # Use the repository root to keep Windows' sandbox temp prefix out of that path.
     with tempfile.TemporaryDirectory(dir=repo, prefix=".test-") as directory:
         home = Path(directory)
-        shutil.copytree(repo / "plugin", home / "plugins" / "jev-approvals",
+        shutil.copytree(repo / "plugin", home / "plugins" / "decise",
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (home / "config.yaml").write_text(
             "approvals:\n  mode: smart\nauxiliary:\n  approval:\n"

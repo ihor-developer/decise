@@ -1,8 +1,8 @@
-name: jev-approvals
+name: decise
 version: "0.7.0"
 requires_hermes: ">=0.23.1"
 kind: model-provider
-description: "Jev and Morph Reflex decision transports for the Hermes smart-approval guardian. Sends one judgment request and escalates on failure."
+description: "Decise brings Jev and Morph Reflex decisions to Hermes smart approvals. Sends one judgment request and escalates on failure."
 author: "anpicasso"
 python_dependencies: []
 config_schema:
