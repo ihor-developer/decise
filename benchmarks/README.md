@@ -1,5 +1,9 @@
 # Benchmarks
 
+The live experiment scripts and historical decision-log examples below describe the
+0.6.0-era checkout at `f4e2d75`. Use that revision to reproduce the original experiments.
+The current offline policy checks are documented in [Evaluation](../docs/EVAL.md).
+
 Reproduction scripts for [`../docs/METRICS.md`](../docs/METRICS.md). They read your own
 Hermes session history, so the corpus is your traffic, not mine.
 

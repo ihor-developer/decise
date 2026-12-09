@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+- Require the Hermes approval task and guardian prompt before reviewing a command.
+- Send one command-only decision request. Context limits, private policy, detected credentials,
+  transport failures, and incomplete answers go to manual approval.
+- Preserve model denials and require stronger signals before automatic approval.
+- Remove retries, question batching, live model discovery, and the decision log.
+- Move custom endpoints under the plugin settings and resolve credentials from the active
+  profile's scoped secrets or `.env`. See [upgrade notes](README.md#upgrade-notes).
+
+## 0.6.0
+
+- Added the Cloudflare Workers AI decision route.
+
 ## 0.5.1
 
 - Resolve endpoint credentials through Hermes' active profile secret scope, failing closed instead of borrowing another profile's environment. Adapted from ArchytasEnergyTechnologies/hermes-jev-approvals commit ed08c61adea899b8019d0fd53859226c41266bc7.

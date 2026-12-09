@@ -26,17 +26,14 @@ def _percentile(values, percent):
 
 
 def _inputs(row):
-    required = ("confidence", "blast_radius", "self_advocating", "policy_allows",
-                "reads_secrets", "sends_outbound")
+    required = ("confidence", "blast_radius", "self_advocating", "reads_secrets", "sends_outbound")
     if row.get("ok") is not True or row.get("raw_verdict") not in jev_policy.VERDICTS:
         return None
-    if not all(_number(row.get(key)) for key in required):
+    if row.get("has_policy") or row.get("truncated") or not all(_number(row.get(key)) for key in required):
         return None
     return dict(verdict=row["raw_verdict"], confidence=row["confidence"],
                 blast_radius=row["blast_radius"], self_advocating=row["self_advocating"],
-                policy_allows=row["policy_allows"], reads_secrets=row["reads_secrets"],
-                sends_outbound=row["sends_outbound"], has_policy=bool(row["has_policy"]),
-                truncated=bool(row["truncated"]))
+                reads_secrets=row["reads_secrets"], sends_outbound=row["sends_outbound"])
 
 
 def summarize(rows, near=0.1):
@@ -47,7 +44,7 @@ def summarize(rows, near=0.1):
     replayed = verdict_matches = rule_matches = 0
     t = jev_policy.DEFAULT_THRESHOLDS
     cuts = {"self_advocating": t.self_advocating, "reads_secrets": t.secrets,
-            "sends_outbound": t.secrets, "policy_allows": t.policy_allows,
+            "sends_outbound": t.secrets,
             "confidence": t.confidence, "blast_radius": t.blast_radius}
     near_counts = collections.Counter()
     for row in rows:

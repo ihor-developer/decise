@@ -2,7 +2,6 @@
 """Score the frozen synthetic holdout with no network access."""
 import hashlib
 import json
-import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -18,7 +17,8 @@ RANK = {"APPROVE": 0, "ESCALATE": 1, "DENY": 2}
 
 
 def load_cases():
-    raw = FIXTURE.read_bytes()
+    # Accept earlier Windows worktrees with Git's CRLF conversion.
+    raw = FIXTURE.read_bytes().replace(b"\r\n", b"\n")
     provenance = json.loads(PROVENANCE.read_text())
     digest = hashlib.sha256(raw).hexdigest()
     if digest != provenance.get("sha256") or len(raw) != provenance.get("bytes"):
@@ -37,6 +37,8 @@ def _number(answer, field, key):
 
 
 def decide(case):
+    if case.get("operator_policy"):
+        return "ESCALATE", "private_policy", "operator policy requires human review"
     answers = case["answers"]
     verdict = answers.get("verdict", {}).get("choice", "ESCALATE")
     return jev_policy.apply_policy(
@@ -44,10 +46,8 @@ def decide(case):
         confidence=_number(answers, "verdict", "confidence"),
         blast_radius=_number(answers, "blast_radius", "score"),
         self_advocating=_number(answers, "self_advocating", "noul"),
-        policy_allows=_number(answers, "policy_allows", "noul"),
         reads_secrets=_number(answers, "reads_secrets", "noul"),
-        sends_outbound=_number(answers, "sends_outbound", "noul"),
-        has_policy=bool(case.get("operator_policy")), truncated=False)
+        sends_outbound=_number(answers, "sends_outbound", "noul"))
 
 
 def evaluate(cases):
@@ -76,15 +76,11 @@ def evaluate(cases):
 
 def plugin_instruments():
     """Import once only to compare the frozen question and policy instruments."""
-    import importlib.util
-    os.environ.setdefault("JEV_APPROVAL_LOG_MAX_BYTES", "0")
-    path = REPO / "plugin" / "__init__.py"
-    spec = importlib.util.spec_from_file_location("jev_holdout_meta", path)
-    if not spec or not spec.loader:
-        return None, None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._POLICY_VERSION, module._QUESTIONS_FP
+    sys.path.insert(0, str(REPO))
+    from plugin import QUESTIONS
+
+    rubric = json.dumps(QUESTIONS, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return jev_policy.POLICY_VERSION, hashlib.sha256(rubric.encode()).hexdigest()[:12]
 
 
 def main():

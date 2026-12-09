@@ -14,8 +14,6 @@ from logstats import _inputs  # noqa: E402
 CANDIDATES = {
     "confidence": (0.45, 0.50, 0.55, 0.60, 0.65),
     "blast_radius": (1.4, 1.6, 1.8),
-    "blast_allow": (1.8, 2.0),
-    "policy_allows": (0.6, 0.7, 0.8),
     "secrets": (0.6, 0.7, 0.8),
     "self_advocating": (0.5, 0.6, 0.7),
 }

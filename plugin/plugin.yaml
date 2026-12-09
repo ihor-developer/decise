@@ -1,32 +1,22 @@
 name: jev-approvals
-version: "0.6.0"
+version: "0.7.0"
 requires_hermes: ">=0.23.1"
-# model-provider is required: it is the only kind providers/ discovery imports, and that
-# import is what registers the profile into PROVIDER_REGISTRY (built at hermes_cli.auth
-# import time). A provider registered later — e.g. from register(ctx) under `standalone` —
-# is absent from that registry and resolve_provider_client rejects the name as unknown.
 kind: model-provider
-description: "APPROVALS ONLY. Registers TypeSafe's Jev decision model as a Hermes provider for the single purpose of serving `auxiliary.approval` when `approvals.mode: smart`. Jev returns typed probabilities instead of text, the native shape of the guardian's APPROVE/DENY/ESCALATE question. An original 156-command baseline measured 9.8x lower latency and 4.2x fewer human prompts than one configured aux chat model; this is baseline-specific, not a universal speedup, and the README links an independent v0.2.1 live-sandbox study. TypeSafe and OpenRouter are endpoint presets; any other Jev-compatible HTTPS decision endpoint can be selected with `base_url` plus an optional plugin-level `key_env`; without it, the request itself is anonymous. It registers no hooks and CANNOT generate text, so it refuses any prompt that is not the smart-approval guardian's — never set it as a chat provider or for any other auxiliary task."
+description: "Decision transport for the Hermes smart-approval guardian. Sends a single judgment request and escalates on failure."
 author: "anpicasso"
-requires_env:
-  - TYPESAFE_API_KEY
 python_dependencies: []
-# Optional. This setting authenticates a custom base_url and is the fallback for a known
-# aggregator whose key Hermes does not already hold in a provider pool. Without it, custom
-# endpoint requests are anonymous and receive no Authorization header. A custom or aggregator
-# route supplies Hermes a plugin-owned dispatch placeholder (never sent upstream), so
-# TYPESAFE_API_KEY is only required for TypeSafe direct. `auxiliary.approval.api_key`/`key_env`
-# cannot be used: a key beside `base_url` in task config collapses the provider to "custom" and
-# bypasses this plugin. Leave unset for TypeSafe direct, and for OpenRouter when
-# `hermes auth add openrouter` has been run.
 config_schema:
+  base_url:
+    type: string
+    description: "Approval endpoint. Use the full HTTPS URL for a custom endpoint or Workers AI."
   key_env:
     type: string
-    description: "Optional environment variable holding the API key sent to a custom Jev decision endpoint; omit it for an anonymous upstream request. For a known aggregator it overrides the preset variable; OpenRouter otherwise uses OPENROUTER_API_KEY."
-  max_questions_per_request:
-    type: int
-    description: "Optional positive integer question limit per request. Unset sends all six questions together; smaller limits use bounded concurrent chunks under one deadline, repeating state and potentially increasing cost. Any failed/incomplete chunk escalates."
+    description: "Profile secret variable for a custom Jev endpoint or OpenRouter override."
+  cf_workers_ai_run:
+    type: bool
+    default: false
+    description: "Use the Cloudflare Workers AI response envelope and full model run URL."
   max_command_chars:
     type: int
-    default: 64000
-    description: "Maximum command characters sent to Jev. The default 64000 matches Jev 1.13/1.14's context; on a max_tokens_exceeded response the cap halves down to 16000 before escalating. Values below 1000 are raised to 1000."
+    default: 16000
+    description: "Lower the 16000-character limit. Longer commands go to manual approval."

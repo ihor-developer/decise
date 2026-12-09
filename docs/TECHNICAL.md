@@ -1,5 +1,8 @@
 # Technical notes and evidence
 
+This document records the design and experiments for earlier versions. For the current
+transport, privacy boundary, and failure behavior, see the [README](../README.md).
+
 This document holds the detailed measurements, hardening rationale, audit schema, limitations,
 and prior-art analysis behind `hermes-jev-approvals`. The focused installation and configuration
 guide lives in the [README](../README.md).
@@ -411,5 +414,3 @@ headline numbers survive scrutiny, but their mechanisms do**.
 - [`jev-orderby-bench`](https://github.com/yodablocks/jev-orderby-bench) — the `Score`
   reliability numbers in Limitations above, and one free check worth running: ask a `Score`
   question again with its rubric reversed and assert the answers mirror. No labels needed.
-
-

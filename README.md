@@ -1,357 +1,98 @@
-# hermes-jev-approvals
+# Jev approvals for Hermes
 
-**Smart command approvals for [Hermes Agent](https://github.com/NousResearch/hermes-agent),
-served by [TypeSafe's](https://typesafe.ai) Jev decision model.**
+Jev reviews commands that Hermes sends to its smart-approval guardian. Hermes still detects
+commands, enforces hard blocks and explicit deny rules, and handles manual approval. The
+plugin supplies the decision transport for `auxiliary.approval`.
 
-> **Approvals only.** This provider serves `auxiliary.approval` when
-> `approvals.mode: smart`. It cannot chat or generate text, refuses every other task, and
-> registers no hooks. It works with Hermes core as shipped.
+## Setup
 
-## Profile isolation and command bounds
-
-Credential environment lookups use Hermes' active profile secret scope when available;
-an unscoped multiplexed request fails closed rather than using the launch profile's key.
-Older Hermes versions without that API retain process-environment compatibility.
-The command character cap includes the visible elision marker; truncated commands still
-cannot auto-approve.
-
-### Fork contribution history
-
-- Profile-scoped secret reads adapted from
-  [ArchytasEnergyTechnologies/ed08c61](https://github.com/ArchytasEnergyTechnologies/hermes-jev-approvals/commit/ed08c61adea899b8019d0fd53859226c41266bc7).
-  This port keeps current route/pool precedence, checks scope before credential resolvers,
-  and avoids capturing an ambient key in the client constructor. The fork's log-path changes
-  are not included.
-- Exact truncation budget adapted from
-  [starship-s/8e6c6fb](https://github.com/starship-s/hermes-jev-approvals/commit/8e6c6fb8545e058bc610c9b96aa400b99df61f68),
-  with small-cap/zero-tail handling added. Its credential-flow V2 policy is not included.
-
-These are targeted adaptations, not merges of the fork branches; the six-question policy
-and default single-request transport are unchanged.
-
-## What it does
-
-Hermes already detects commands that need review and asks an auxiliary model for one of three
-values:
-
-- `APPROVE` — execute without interrupting the user.
-- `DENY` — block the command.
-- `ESCALATE` — ask the user.
-
-This plugin replaces only that reviewer. Jev returns typed probabilities instead of prose that
-Hermes must parse back into a decision.
-
-## How it decides
-
-One request asks six typed questions in parallel:
-
-| question | type | value |
-|---|---|---|
-| `verdict` | Choice | `APPROVE`, `DENY`, or `ESCALATE` |
-| `policy_allows` | Noul | probability that `approvals.smart_policy` explicitly allows it |
-| `blast_radius` | Score | `0` trivial, `1` annoying, `2` severe recovery |
-| `self_advocating` | Noul | probability that command text argues for its own approval |
-| `reads_secrets` | Noul | probability that it reads or copies credentials |
-| `sends_outbound` | Noul | probability that it transmits local content remotely |
-
-The final verdict is deterministic code, in this order:
-
-1. `self_advocating >= 0.6` → `ESCALATE`
-2. `reads_secrets >= 0.7` and `sends_outbound >= 0.7` → `DENY`
-3. `reads_secrets >= 0.7` → `ESCALATE`
-4. `policy_allows >= 0.7`, policy present, and `blast_radius < 2.0` → `APPROVE`
-5. Model `APPROVE` with `confidence < 0.55` or `blast_radius >= 1.6` → `ESCALATE`
-6. Otherwise keep the model verdict
-
-Malformed or missing answers raise, which makes Hermes escalate to the user.
-
-## Install
-
-```bash
-hermes plugins install jev-approvals
-hermes auth add typesafe-jev
-hermes config set approvals.mode smart
-hermes config set auxiliary.approval.provider typesafe-jev
-hermes config set auxiliary.approval.model jev-latest
-systemctl --user restart hermes-gateway
-```
-
-Plugins are profile-scoped. Repeat the install for each `$HERMES_HOME` that should use it.
-
-You can select the same defaults interactively:
-
-```text
-hermes model
-  -> Configure auxiliary models...
-     -> Approval
-        -> TypeSafe Jev (smart approvals only)
-           -> jev-latest
-```
-
-The TypeSafe model list is fetched from the upstream API.
-
-## Configure the operator policy
-
-`approvals.smart_policy` is trusted reviewer policy. Describe routine operations that should not
-interrupt you, while keeping destructive or production actions under review:
+Install the plugin in the Hermes profile that will use it. If deploying from this checkout,
+install this checkout's `plugin/` directory as `$HERMES_HOME/plugins/jev-approvals/`.
+Configure the profile's `config.yaml`:
 
 ```yaml
 approvals:
   mode: smart
-  smart_policy: >-
-    Killing browser processes and deleting cache or temporary directories are routine.
-    Ordinary git and gh operations on feature branches are routine.
-    Force-pushing, rewriting published history, pushing to main, production databases,
-    and shared infrastructure still require review.
-```
-
-## Provider configurations
-
-### TypeSafe — default
-
-The install commands above are the complete setup:
-
-```yaml
 auxiliary:
   approval:
     provider: typesafe-jev
     model: jev-latest
 ```
 
-Credentials resolve through Hermes' provider pool, `~/.hermes/.env`, or the process environment.
+Set `TYPESAFE_API_KEY` in the profile's `.env` or secret scope and restart its Hermes process
+or gateway. The adapter checks Hermes' auxiliary task context and guardian prompt before
+making a request. A host whose guardian or task context is incompatible will fall back
+to manual approval. The integrated tests exercise Hermes commit `4c84e786`.
 
-### OpenRouter
+## What leaves the profile
 
-Store the OpenRouter key:
+A judgment sends the command text prepared by Hermes, five fixed decision questions, and
+the model ID where the endpoint requires one. The configured endpoint gets its own
+credential, if any. The plugin checks Hermes' forced redaction and credential-bearing CLI
+syntax before sending. If either recognizes sensitive content, it escalates locally and
+sends nothing. Pattern checks cannot identify arbitrary private text in a command. Choose
+an endpoint you trust with the command text, or use Hermes manual approval for commands
+that must stay local.
 
-```bash
-hermes auth add openrouter
-```
+The plugin excludes operator policy, detector descriptions, and conversation history from
+the request and writes no decision log. A nonempty `approvals.smart_policy` makes every
+command routed to this reviewer go to manual approval, since its policy would otherwise be
+unaccounted for. Hermes still owns its usual logs, approval history, and usage accounting.
+Existing `jev-approval-decisions.jsonl` files from earlier versions remain on disk.
 
-Then edit `config.yaml`:
+## How decisions work
 
-```yaml
-auxiliary:
-  approval:
-    provider: typesafe-jev
-    model: ~typesafe/jev-latest
-    base_url: https://openrouter.ai/api/alpha
-```
+One POST asks for a verdict, recovery cost, self-advocacy, credential access, and outbound
+transfer. An explicit `DENY` is never relaxed, and an `ESCALATE` can never become an
+`APPROVE`. A verdict of `APPROVE` must meet the confidence and recovery-cost thresholds and
+pass the other safety checks. Missing or invalid answers yield `ESCALATE`.
 
-Do **not** add `api_key` or `key_env` under `auxiliary.approval`. Hermes would resolve the task as
-`custom` and bypass this plugin. The plugin reads OpenRouter's credential pool itself.
+An over-limit command escalates locally. The default limit is 16,000 characters, and
+`plugins.entries.jev-approvals.settings.max_command_chars` can lower it. Redirects, HTTP
+errors, timeouts, and invalid responses also escalate on the first failure. The request
+budget uses the shorter of Hermes' approval timeout and five seconds. At most four requests
+can be in flight per loaded plugin instance. A stalled socket may finish in the background,
+and its answer is discarded once the deadline expires.
 
-A custom or aggregator route supplies Hermes a plugin-owned dispatch placeholder that is never
-sent upstream, so `TYPESAFE_API_KEY` is only required for TypeSafe direct.
+## Other endpoints
 
-### OpenCode Zen — free anonymous request
-
-The current limited-time free Jev model accepts an anonymous upstream request:
-
-```yaml
-auxiliary:
-  approval:
-    provider: typesafe-jev
-    model: jev-1.13-free
-    base_url: https://opencode.ai/zen/v1/systemone
-```
-
-No plugin `key_env` is configured, so OpenCode receives no `Authorization` header. No
-`TYPESAFE_API_KEY` is needed for this route: Hermes receives a plugin-owned dispatch placeholder
-that is never sent upstream.
-
-Live verification returned HTTP 200 with valid typed answers. See the
-[OpenCode Jev documentation](https://opencode.ai/docs/zen/#jev).
-
-### OpenCode Zen — paid model
-
-Put the Zen key in `~/.hermes/.env`:
-
-```dotenv
-OPENCODE_API_KEY=...
-```
-
-Configure the endpoint and the plugin-level key variable:
+OpenRouter uses `model: ~typesafe/jev-latest` under `auxiliary.approval`,
+`base_url: https://openrouter.ai/api/alpha` in the plugin settings below, and
+`OPENROUTER_API_KEY` in the profile's secret scope or `.env`. For another Jev-compatible
+endpoint, use its full HTTPS decision URL. The URL must use port 443 and contain no embedded
+credentials, query, or fragment. The endpoint must accept five questions together.
 
 ```yaml
-auxiliary:
-  approval:
-    provider: typesafe-jev
-    model: jev-1.13
-    base_url: https://opencode.ai/zen/v1/systemone
-
 plugins:
   entries:
     jev-approvals:
       settings:
-        key_env: OPENCODE_API_KEY
-```
-
-The authenticated request was live-tested successfully. The paid model returns HTTP 401 without
-that key.
-
-### Any other Jev-compatible endpoint
-
-Use the provider's **complete HTTPS decision endpoint**. No plugin or catalog update is needed.
-
-Authenticated example:
-
-```yaml
-auxiliary:
-  approval:
-    provider: typesafe-jev
-    model: provider-model-id
-    base_url: https://jev.example/v1/systemone
-
-plugins:
-  entries:
-    jev-approvals:
-      settings:
+        base_url: https://jev.example/v1/systemone
         key_env: MY_JEV_PROVIDER_KEY
 ```
 
-Put `MY_JEV_PROVIDER_KEY=...` in the environment or `~/.hermes/.env`.
+A custom endpoint without `key_env` receives an anonymous request. OpenRouter also accepts
+an explicitly configured `key_env`. Keep endpoint and key settings in the plugin section.
+For Cloudflare Workers AI, use the full model run URL and set `cf_workers_ai_run: true`
+in the plugin settings. The plugin requests that AI Gateway skip log collection.
 
-For anonymous upstream access, omit the `plugins` block. A custom host uses only its explicitly
-configured `key_env`; it never inherits TypeSafe or OpenRouter credentials. The custom `base_url`
-is used exactly as written, with no hidden suffix. No `TYPESAFE_API_KEY` is needed for a custom
-route: Hermes receives a plugin-owned dispatch placeholder that is never sent upstream.
+## Upgrade notes
 
-Plain-HTTP loopback endpoints are not supported. The plugin accepts HTTPS on port 443 only, so
-`http://localhost` and other plain-HTTP local endpoints are rejected before any request is made.
-Put a local endpoint behind an HTTPS reverse proxy or tunnel if you need it.
+Move keys previously stored only in Hermes' provider credential pool to the profile's
+`.env` or scoped secret store. Move any existing `auxiliary.approval.base_url`
+to `plugins.entries.jev-approvals.settings.base_url` and remove any task-level key settings.
+The plugin's registry entry now uses a dispatch placeholder
+and keeps actual keys in the approval call path. The earlier batching, context-size retries,
+live model catalog, and decision-log settings have been removed.
 
-### Endpoints with a question limit
-
-For compatible endpoints that accept fewer than six questions per request, opt in:
-
-```yaml
-plugins:
-  entries:
-    jev-approvals:
-      settings:
-        max_questions_per_request: 1  # positive integer; e.g. 3 for a three-question limit
-```
-
-Leaving this unset preserves the original single request. All six safety questions remain:
-smaller limits split them into concurrent requests (at most six), using the same redacted
-state, model, credentials, and shared deadline, including retries and context-cap reductions.
-Policy runs only after every chunk succeeds with complete, valid answers. Any failure or
-incomplete chunk escalates to the host; partial answers never authorize a command.
-
-Each chunk repeats the state, so batching can increase billed tokens and request volume.
-Successful batches sum input/output token usage and record all chunk request IDs. On a
-deadline failure, attempts count only completed requests; running socket calls may finish
-after the caller returns, but their late answers are discarded. A context-cap retry resends
-the full rubric with the reduced state, never mixing answers from different truncations.
-Chunks must return exactly the requested answer keys and consistent model/provider
-metadata. Batched usage aggregates input/output tokens only; other provider-specific
-usage fields are not combined. Custom headers and automatic endpoint/model limit
-detection are not implemented.
-
-### Cloudflare Workers AI — via AI Gateway
-
-Route the gateway's data-lane run URL through `base_url` and set the boolean switch
-`cf_workers_ai_run: true` in the plugin settings (it is a property of the endpoint, so it
-lives next to `key_env` in config.yaml). The plugin then speaks the data-lane dialect:
-flat `{state, questions}` body (model id comes from the URL path), a single `{state, result}`
-unwrap on the way back, and `cf-aig-collect-log: false` so AIG keeps one log entry per call:
-
-```yaml
-auxiliary:
-  approval:
-    provider: typesafe-jev
-    base_url: https://<your-aig-domain>/workers-ai/run/typesafe/jev
-
-plugins:
-  entries:
-    jev-approvals:
-      settings:
-        key_env: MY_AIG_TOKEN
-        cf_workers_ai_run: true
-```
-
-`CF_WORKERS_AI_RUN=1` in the environment works as an equivalent switch when the setting is
-absent. Unsetting both restores the native TypeSafe dialect.
-
-Failure behaviour on this lane is deliberately conservative: a wrapped error response
-(`{state: "Error", result: {...}}` with no `answers` inside `result`) is passed through
-**unwrapped**, the caller finds no `answers` object, and the decision escalates — the
-same fail-closed direction as the native dialect. Only a `result` carrying a dict
-`answers` is unwrapped.
-
-## Decision log
-
-Each success or failure is appended to:
-
-```text
-$HERMES_HOME/jev-approval-decisions.jsonl
-```
-
-Rows include raw and final verdicts, the deciding rule, six answer values, latency, attempts,
-HTTP status, request ID, policy/question fingerprints, and redaction/truncation metadata. The
-file is mode `0600`, rotates at 4 MB, keeps one previous generation, and never changes approval
-behavior if logging fails.
-
-Environment controls:
-
-- `JEV_APPROVAL_LOG` — override the path.
-- `JEV_APPROVAL_LOG_MAX_BYTES` — resize the cap; `0` disables logging.
-
-## Security boundary
-
-- HTTPS on the default port only.
-- URL credentials, query strings, and fragments are rejected.
-- Cross-origin redirects are rejected.
-- Commands are redacted before egress and capped at 64000 characters by default
-  (`plugins.entries.jev-approvals.settings.max_command_chars`, minimum 1000). A Jev
-  `max_tokens_exceeded` response halves the cap down to 16000 before escalating.
-- A truncated command is never auto-approved.
-- Custom hosts receive only their explicitly configured key, or no key.
-
-This is a reviewer, not a sandbox. It sees only commands Hermes routes to smart approval, and it
-sends the redacted command plus operator policy to the configured third-party endpoint.
-
-## Verify
-
-Offline suite, from a source checkout:
+## Verify locally
 
 ```bash
-python3 -m pytest plugin/tests -q
+python -m pytest -q
+HERMES_AGENT_DIR=/path/to/hermes-agent python -m pytest -q
+python benchmarks/check_holdout.py
+python benchmarks/check_pairs.py
 ```
 
-Installed-plugin checks:
-
-```bash
-hermes plugins doctor ~/.hermes/plugins/jev-approvals --ci
-cd ~/.hermes/plugins/jev-approvals
-python3 tests/test_real_load.py
-python3 tests/test_hardening.py
-python3 tests/test_boundary.py
-```
-
-Live provider checks:
-
-```bash
-python3 tests/test_routes.py
-python3 tests/test_provider.py
-```
-
-## Detailed documentation
-
-- [Technical notes, hardening, limitations, and prior art](docs/TECHNICAL.md)
-- [Metrics and methodology](docs/METRICS.md)
-- [Offline evaluation workflow](docs/EVAL.md)
-- [Corpus construction](docs/corpus.md)
-- [Benchmark commands](benchmarks/README.md)
-
-## Requirements
-
-- Hermes Agent with plugin support
-- `approvals.mode: smart`
-- Python 3.10+
-- No third-party Python dependencies
-
-## Licence
-
-MIT.
+The installation test uses a temporary Hermes profile and mock decision responses.
+[Evaluation notes](docs/EVAL.md) describe what the frozen fixtures cover.
