@@ -2,13 +2,13 @@ name: jev-approvals
 version: "0.7.0"
 requires_hermes: ">=0.23.1"
 kind: model-provider
-description: "Decision transport for the Hermes smart-approval guardian. Sends a single judgment request and escalates on failure."
+description: "Jev and Morph Reflex decision transports for the Hermes smart-approval guardian. Sends one judgment request and escalates on failure."
 author: "anpicasso"
 python_dependencies: []
 config_schema:
   base_url:
     type: string
-    description: "Approval endpoint. Use the full HTTPS URL for a custom endpoint or Workers AI."
+    description: "Jev endpoint. Use the full HTTPS URL for a custom endpoint or Workers AI."
   key_env:
     type: string
     description: "Profile secret variable for a custom Jev endpoint or OpenRouter override."

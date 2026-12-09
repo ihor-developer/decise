@@ -56,10 +56,10 @@ def review(monkeypatch, tmp_path):
     monkeypatch.setattr(jev, "_credential", credential)
     monkeypatch.setattr(jev, "_urlopen", mock_open)
 
-    def run(messages=None, *, data=None, **kwargs):
+    def run(messages=None, *, data=None, provider=jev.PROVIDER_NAME, **kwargs):
         nonlocal response
         response = reply() if data is None else data
-        return jev.JevClient().chat.completions.create(
+        return jev.ApprovalClient(provider=provider).chat.completions.create(
             messages=guardian() if messages is None else messages, **kwargs)
 
     yield run, requests, secrets, approval, settings
@@ -80,6 +80,60 @@ def test_single_command_only_request(review):
     assert body == {"model": "jev-latest", "state": {"command": "echo '</command>'"},
                     "questions": jev.QUESTIONS}
     assert len(body["questions"]) == 5
+
+
+def test_reflex_native_request_and_usage(review):
+    run, requests, secrets, approval, settings = review
+    approval.update(provider=jev.REFLEX_PROVIDER, model="reflex")
+    # Existing Jev endpoint settings cannot redirect Reflex or supply its key.
+    settings.update(base_url="https://unused.example.test", key_env="UNUSED_KEY",
+                    cf_workers_ai_run=True)
+    data = dict(reply(), object="structured_decision", model="reflex")
+    data["usage"]["input_tokens_details"] = {"cached_tokens": 64}
+    data["answers"]["verdict"]["probabilities"] = {"APPROVE": 0.96, "DENY": 0.02, "ESCALATE": 0.02}
+    data["answers"]["blast_radius"]["probabilities"] = {"0": 0.9, "1": 0.1, "2": 0}
+    result = run(data=data, provider=jev.REFLEX_PROVIDER)
+    assert result.choices[0].message.content == "APPROVE"
+    assert result.model == "reflex"
+    assert result.usage.prompt_tokens == 123
+    assert result.usage.prompt_tokens_details.cached_tokens == 64
+    assert result.usage.completion_tokens == 0
+    request, = requests
+    assert request.method == "POST"
+    assert request.full_url == "https://api.morphllm.com/v1/systemone"
+    assert request.get_header("Authorization") == "Bearer mock-key"
+    assert request.get_header("Cf-aig-collect-log") is None
+    assert secrets == ["MORPH_API_KEY"]
+    assert json.loads(request.data) == {
+        "model": "reflex", "state": {"command": "echo fixture"}, "questions": jev._REFLEX_QUESTIONS,
+    }
+
+
+@pytest.mark.parametrize("data", [
+    dict(reply(), model="typesafe-jev"),
+    dict(reply(), model="reflex", answers={}),
+    dict(reply(), model="reflex", error={"message": "fixture"}),
+    urllib.error.HTTPError("https://api.morphllm.com", 429, "fixture", {}, None),
+    TimeoutError(),
+], ids=["wrong-model", "partial", "embedded-error", "rate-limit", "timeout"])
+def test_reflex_failures_escalate_after_one_request(review, data):
+    run, requests, _, approval, _ = review
+    approval["provider"] = jev.REFLEX_PROVIDER
+    assert run(data=data, provider=jev.REFLEX_PROVIDER).choices[0].message.content == "ESCALATE"
+    assert len(requests) == 1
+
+
+def test_reflex_rejects_mismatched_selection_and_missing_key(review, monkeypatch):
+    run, requests, secrets, approval, _ = review
+    assert run(provider=jev.REFLEX_PROVIDER).choices[0].message.content == "ESCALATE"
+    approval.update(provider=jev.REFLEX_PROVIDER, model="other-model")
+    assert run().choices[0].message.content == "ESCALATE"
+    assert run(provider=jev.REFLEX_PROVIDER).choices[0].message.content == "ESCALATE"
+    assert requests == secrets == []
+    approval["model"] = "reflex"
+    monkeypatch.setattr(jev, "_credential", lambda name: "")
+    assert run(provider=jev.REFLEX_PROVIDER).choices[0].message.content == "ESCALATE"
+    assert requests == []
 
 
 @pytest.mark.parametrize("data", [

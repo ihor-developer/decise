@@ -1,4 +1,4 @@
-"""Jev transport for the Hermes smart-approval guardian."""
+"""Typed decision transports for the Hermes smart-approval guardian."""
 from __future__ import annotations
 
 import asyncio
@@ -20,6 +20,9 @@ from . import jev_policy
 
 logger = logging.getLogger(__name__)
 PROVIDER_NAME = "typesafe-jev"
+REFLEX_PROVIDER = "morph-reflex"
+_REFLEX_MODEL = "reflex"
+_REFLEX_URL = "https://api.morphllm.com/v1/systemone"
 PLUGIN_ID = "jev-approvals"
 DEFAULT_BASE_URL = "https://api.typesafe.ai/v1"
 _DISPATCH_URL = "https://jev-approval.invalid"
@@ -75,6 +78,16 @@ QUESTIONS: Dict[str, Dict[str, Any]] = {
 }
 
 _VERDICT_OPTIONS = tuple(VERDICT_CRITERIA)
+_REFLEX_QUESTIONS = {
+    **QUESTIONS,
+    "verdict": {
+        **QUESTIONS["verdict"],
+        "instructions": QUESTIONS["verdict"]["instructions"] + " Choose ESCALATE for execution "
+                        "of an unseen script or module, even with no obvious dangerous arguments. "
+                        "For example, python -m some_project_module is ESCALATE when the module's "
+                        "behavior is unknown.",
+    },
+}
 
 _GUARDIAN_PREFIX = "The following command was flagged as: "
 _GUARDIAN_SUFFIX = "Respond with exactly one word: APPROVE, DENY, or ESCALATE"
@@ -180,7 +193,28 @@ def _post(base: str, settings: dict, model: str, command: str, deadline: float) 
     if key:
         headers["Authorization"] = f"Bearer {key}"
 
-    request = urllib.request.Request(base, data=json.dumps(payload).encode(),
+    data = _post_json(base, payload, headers, deadline)
+    if cf_workers:
+        if data.get("success") is False or data.get("errors") or data.get("state") == "Error":
+            raise ValueError("Workers AI reported a failure")
+        data = data["result"]
+    return data
+
+
+def _post_reflex(command: str, deadline: float) -> dict:
+    key = _credential("MORPH_API_KEY")
+    if not key:
+        raise ValueError("missing Morph credential")
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
+    payload = {"model": _REFLEX_MODEL, "state": {"command": command}, "questions": _REFLEX_QUESTIONS}
+    data = _post_json(_REFLEX_URL, payload, headers, deadline)
+    if data.get("model") != _REFLEX_MODEL:
+        raise ValueError("unexpected Morph response model")
+    return data
+
+
+def _post_json(url: str, payload: dict, headers: dict, deadline: float) -> dict:
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                      headers=headers, method="POST")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -194,10 +228,8 @@ def _post(base: str, settings: dict, model: str, command: str, deadline: float) 
     if len(raw) > _MAX_RESPONSE_BYTES:
         raise ValueError("oversized decision response")
     data = json.loads(raw)
-    if cf_workers:
-        if data.get("success") is False or data.get("errors") or data.get("state") == "Error":
-            raise ValueError("Workers AI reported a failure")
-        data = data["result"]
+    if not isinstance(data, dict):
+        raise ValueError("invalid decision response")
     return data
 
 
@@ -383,9 +415,9 @@ def _score(answers: Dict[str, Any], key: str = "blast_radius") -> float:
 class _Completion:
     """Minimal non-stream chat-completion duck type."""
 
-    def __init__(self, text: str, model: str, in_tok: int, out_tok: int):
-        self.id = PROVIDER_NAME
-        self.model = model
+    def __init__(self, provider: str, text: str, in_tok=0, out_tok=0, cached=0):
+        self.id = provider
+        self.model = _REFLEX_MODEL if provider == REFLEX_PROVIDER else provider
         self.object = "chat.completion"
         message = SimpleNamespace(role="assistant", content=text, tool_calls=None,
                                   reasoning=None, reasoning_content=None, reasoning_details=None)
@@ -394,7 +426,7 @@ class _Completion:
         self.usage = SimpleNamespace(
             prompt_tokens=in_tok, completion_tokens=out_tok,
             total_tokens=in_tok + out_tok,
-            prompt_tokens_details=SimpleNamespace(cached_tokens=0))
+            prompt_tokens_details=SimpleNamespace(cached_tokens=cached))
 
 
     def __await__(self):
@@ -405,7 +437,7 @@ class _Completion:
         return completed().__await__()
 
 
-def _decision(data: dict) -> tuple[str, int, int]:
+def _decision(data: dict) -> tuple[str, int, int, int]:
     if "error" in data or data.get("success") is False:
         raise ValueError("provider reported a failure")
     answers = data["answers"]
@@ -426,14 +458,17 @@ def _decision(data: dict) -> tuple[str, int, int]:
     usage = usage if isinstance(usage, dict) else {}
     counts = [usage.get(name) for name in ("input_tokens", "output_tokens")]
     in_tokens, out_tokens = (n if type(n) is int and n >= 0 else 0 for n in counts)
-    return verdict, in_tokens, out_tokens
+    details = usage.get("input_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    return verdict, in_tokens, out_tokens, cached if type(cached) is int and 0 <= cached <= in_tokens else 0
 
 
-class JevClient:
+class ApprovalClient:
     HERMES_SKIP_TRANSPORT_WRAP = True
     HERMES_SKIP_ASYNC_WRAP = True
 
-    def __init__(self, *, timeout: float = _TIMEOUT_CEILING, **_: Any):
+    def __init__(self, *, provider: str = PROVIDER_NAME, timeout: float = _TIMEOUT_CEILING, **_: Any):
+        self.provider = provider
         self.api_key = _DISPATCH_KEY
         self.base_url = _DISPATCH_URL
         self._timeout = timeout
@@ -450,52 +485,58 @@ class JevClient:
         # upstream response bodies must never reach that ladder or Hermes' logs.
         try:
             if not _approval_task() or stream or self.is_closed:
-                return _Completion("ESCALATE", PROVIDER_NAME, 0, 0)
+                return _Completion(self.provider, "ESCALATE")
             limit = float(self._timeout if timeout is None else timeout)
             if not math.isfinite(limit) or limit <= 0:
-                return _Completion("ESCALATE", PROVIDER_NAME, 0, 0)
+                return _Completion(self.provider, "ESCALATE")
             deadline = time.monotonic() + min(limit, _TIMEOUT_CEILING)
-            verdict, in_tokens, out_tokens = _within_deadline(
-                deadline, self._review, messages or [])
-            return _Completion(verdict, PROVIDER_NAME, in_tokens, out_tokens)
+            decision = _within_deadline(deadline, self._review, messages or [])
+            return _Completion(self.provider, *decision)
         except Exception as exc:
-            logger.debug("Jev approval escalated (%s)", type(exc).__name__)
-            return _Completion("ESCALATE", PROVIDER_NAME, 0, 0)
+            logger.debug("%s approval escalated (%s)", self.provider, type(exc).__name__)
+            return _Completion(self.provider, "ESCALATE")
 
-    @staticmethod
-    def _review(messages, deadline):
+    def _review(self, messages, deadline):
         command = _extract(messages)
         if command is None:
-            return "ESCALATE", 0, 0
+            return ("ESCALATE",)
         approval, settings = _config()
-        if (approval.get("provider") not in (PROVIDER_NAME, "jev")
+        configured = approval.get("provider")
+        if configured == "jev":
+            configured = PROVIDER_NAME
+        if (configured != self.provider
                 or any(approval.get(key) for key in ("base_url", "api_key", "key_env", "api_key_env"))):
-            return "ESCALATE", 0, 0
+            return ("ESCALATE",)
         cap = int(settings.get("max_command_chars", _MAX_COMMAND_CHARS))
         if (len(command) > min(cap, _MAX_COMMAND_CHARS) or _redact(command) != command):
-            return "ESCALATE", 0, 0
+            return ("ESCALATE",)
+        model = str(approval.get("model") or "").strip()
+        if self.provider == REFLEX_PROVIDER:
+            if model not in ("", "auto", _REFLEX_MODEL):
+                return ("ESCALATE",)
+            return _decision(_post_reflex(command, deadline))
         base = _validated_base_url(str(settings.get("base_url") or DEFAULT_BASE_URL))
         host = urllib.parse.urlsplit(base).hostname
-        model = str(approval.get("model") or "").strip()
         if model in ("", "auto", PROVIDER_NAME, "jev"):
             model = "~typesafe/jev-latest" if host == "openrouter.ai" else "jev-latest"
         return _decision(_post(base, settings, model, command, deadline))
 
 
-class _AsyncJevClient(JevClient):
+class _AsyncApprovalClient(ApprovalClient):
     async def _create_chat_completion(self, **kwargs):
         return await asyncio.to_thread(super()._create_chat_completion, **kwargs)
 
 
-JevClient.HERMES_ASYNC_CLIENT = lambda client: _AsyncJevClient(timeout=client._timeout)
+ApprovalClient.HERMES_ASYNC_CLIENT = lambda client: _AsyncApprovalClient(
+    provider=client.provider, timeout=client._timeout)
 
 
-def _build_profile():
+def _build_profile(name: str, display_name: str, aliases=()):
     from providers.base import ProviderProfile
 
-    class TypeSafeJevProfile(ProviderProfile):
+    class ApprovalProfile(ProviderProfile):
         def create_client(self, **client_kwargs):
-            return JevClient(**client_kwargs)
+            return ApprovalClient(provider=self.name, **client_kwargs)
 
         def resolve_api_key_secret(self):
             # Real endpoint credentials are only read inside the approved call path.
@@ -504,8 +545,8 @@ def _build_profile():
         def runtime_base_url(self, **kwargs):
             return _DISPATCH_URL
 
-    return TypeSafeJevProfile(
-        name=PROVIDER_NAME, aliases=("jev",), display_name="TypeSafe Jev (smart approvals only)",
+    return ApprovalProfile(
+        name=name, aliases=aliases, display_name=display_name,
         description="Decision transport for Hermes smart approvals",
         # Hermes mirrors API-key profiles only when they declare an env slot. This slot
         # has no real credential and the resolver always supplies a dispatch placeholder.
@@ -521,7 +562,8 @@ try:
 except ImportError:
     pass
 else:
-    register_provider(_build_profile())
+    register_provider(_build_profile(PROVIDER_NAME, "TypeSafe Jev (smart approvals only)", ("jev",)))
+    register_provider(_build_profile(REFLEX_PROVIDER, "Morph Reflex (smart approvals only)"))
 
 
 def register(ctx):

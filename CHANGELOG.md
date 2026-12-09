@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add Morph Reflex as a separate smart-approval provider with its native typed decision API.
+
 ## 0.7.0
 
 - Require the Hermes approval task and guardian prompt before reviewing a command.

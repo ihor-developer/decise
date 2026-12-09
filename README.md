@@ -1,6 +1,6 @@
-# Jev approvals for Hermes
+# Jev and Morph Reflex approvals for Hermes
 
-Jev reviews commands that Hermes sends to its smart-approval guardian. Hermes still detects
+Jev or Morph Reflex reviews commands that Hermes sends to its smart-approval guardian. Hermes still detects
 commands, enforces hard blocks and explicit deny rules, and handles manual approval. The
 plugin supplies the decision transport for `auxiliary.approval`.
 
@@ -23,6 +23,25 @@ Set `TYPESAFE_API_KEY` in the profile's `.env` or secret scope and restart its H
 or gateway. The adapter checks Hermes' auxiliary task context and guardian prompt before
 making a request. A host whose guardian or task context is incompatible will fall back
 to manual approval. The integrated tests exercise Hermes commit `4c84e786`.
+
+### Morph Reflex
+
+Select Morph independently under `auxiliary.approval`:
+
+```yaml
+approvals:
+  mode: smart
+auxiliary:
+  approval:
+    provider: morph-reflex
+    model: reflex
+```
+
+Set `MORPH_API_KEY` in the profile's `.env` or secret scope. The adapter posts directly
+to Morph's [Reflex decision API](https://docs.morphllm.com/api-reference/endpoint/systemone).
+It shares the five approval questions and local safeguards, and reports Morph's input
+and cached token counts to Hermes. The endpoint and model are fixed for this provider.
+Jev's endpoint, key override, and Cloudflare settings apply only to `typesafe-jev`.
 
 ## What leaves the profile
 
@@ -54,7 +73,7 @@ budget uses the shorter of Hermes' approval timeout and five seconds. At most fo
 can be in flight per loaded plugin instance. A stalled socket may finish in the background,
 and its answer is discarded once the deadline expires.
 
-## Other endpoints
+## Other Jev endpoints
 
 OpenRouter uses `model: ~typesafe/jev-latest` under `auxiliary.approval`,
 `base_url: https://openrouter.ai/api/alpha` in the plugin settings below, and
